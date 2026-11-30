@@ -53,6 +53,18 @@ enum ClaudeMenuMetric: String, CaseIterable, Identifiable {
         case .highest: return "Highest window"
         }
     }
+
+    /// The choices worth offering. A plan without a session window (`/usage`
+    /// reports the weekly lines only) has no "Current session" to pick.
+    static func available(hasSessionWindow: Bool) -> [ClaudeMenuMetric] {
+        hasSessionWindow ? allCases : allCases.filter { $0 != .session }
+    }
+
+    /// What the menu bar really shows for this choice. The stored choice is
+    /// kept as it is, so a session window that comes back is used again.
+    func effective(hasSessionWindow: Bool) -> ClaudeMenuMetric {
+        self == .session && !hasSessionWindow ? .weekAll : self
+    }
 }
 
 enum CodexMenuMetric: String, CaseIterable, Identifiable {

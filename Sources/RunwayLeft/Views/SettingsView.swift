@@ -172,9 +172,18 @@ struct SettingsView: View {
 
             Divider().opacity(0.3)
 
-            SettingRow(title: "Claude metric", subtitle: "Which Claude limit the menu bar percentage reflects. Plans without a session window show the week instead.") {
-                Picker("", selection: $manager.claudeMenuMetric) {
-                    ForEach(ClaudeMenuMetric.allCases) { metric in
+            let hasSessionWindow = manager.claudeData.hasSessionWindow
+            SettingRow(
+                title: "Claude metric",
+                subtitle: hasSessionWindow
+                    ? "Which Claude limit the menu bar percentage reflects."
+                    : "Which Claude limit the menu bar percentage reflects. Your plan has no five-hour session limit, so only the weekly limits are offered."
+            ) {
+                Picker("", selection: Binding(
+                    get: { manager.claudeMenuMetric.effective(hasSessionWindow: hasSessionWindow) },
+                    set: { manager.claudeMenuMetric = $0 }
+                )) {
+                    ForEach(ClaudeMenuMetric.available(hasSessionWindow: hasSessionWindow)) { metric in
                         Text(metric.label).tag(metric)
                     }
                 }

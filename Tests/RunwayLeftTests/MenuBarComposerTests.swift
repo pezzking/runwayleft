@@ -212,4 +212,18 @@ final class MenuBarComposerTests: XCTestCase {
         XCTAssertEqual(UsageManager.clampPopoverHeight(.nan, screenHeight: 900), UsageManager.defaultPopoverHeight)
         XCTAssertEqual(UsageManager.clampPopoverHeight(500, screenHeight: 300), UsageManager.minPopoverHeight)
     }
+
+    func testClaudeMetricChoicesWithoutSessionWindow() {
+        XCTAssertEqual(ClaudeMenuMetric.available(hasSessionWindow: true), ClaudeMenuMetric.allCases)
+        XCTAssertEqual(ClaudeMenuMetric.available(hasSessionWindow: false), [.weekAll, .weekModel, .highest])
+        XCTAssertEqual(ClaudeMenuMetric.session.effective(hasSessionWindow: false), .weekAll)
+        XCTAssertEqual(ClaudeMenuMetric.session.effective(hasSessionWindow: true), .session)
+        XCTAssertEqual(ClaudeMenuMetric.highest.effective(hasSessionWindow: false), .highest)
+    }
+
+    func testSessionWindowIsAssumedUntilLiveLimitsSayOtherwise() {
+        XCTAssertTrue(ClaudeUsageData().hasSessionWindow)
+        XCTAssertTrue(liveClaude(session: 0).hasSessionWindow)
+        XCTAssertFalse(liveClaude(session: nil).hasSessionWindow)
+    }
 }

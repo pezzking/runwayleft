@@ -344,6 +344,9 @@ final class ViewRenderTests: XCTestCase {
         manager.selectedTab = .overview
         manager.setPopoverHeight(1_200, persist: false)
         try render(manager, name: "overview-medium-no-claude-session")
+        manager.selectedTab = .settings
+        manager.setPopoverHeight(2_020, persist: false)
+        try render(manager, name: "settings-medium-no-claude-session")
     }
 
     func testDetailTabsRender() throws {

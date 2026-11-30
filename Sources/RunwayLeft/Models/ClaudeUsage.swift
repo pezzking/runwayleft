@@ -47,6 +47,10 @@ struct ClaudeUsageData {
     /// Nil when the plan has no session window: `/usage` then reports only
     /// the weekly lines. Zero means a window that exists and is unused.
     var sessionUsedPct: Double?
+
+    /// False only when live limits are known and carry no session window.
+    /// Without live data the plan is unknown, so the window is assumed.
+    var hasSessionWindow: Bool { !hasLiveStatus || sessionUsedPct != nil }
     var sessionReset: String = ""
     var weekAllModelsPct: Double = 0.0
     var weekAllModelsReset: String = ""
