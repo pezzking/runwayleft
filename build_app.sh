@@ -13,12 +13,22 @@ RESOURCES_DIR="$CONTENTS_DIR/Resources"
 # single-architecture because they take half the time.
 if [ "${RUNWAYLEFT_UNIVERSAL:-0}" = "1" ]; then
     echo "🔨 Building RunwayLeft in Release mode (universal)..."
-    swift build -c release --arch arm64 --arch x86_64
-    BINARY=".build/apple/Products/Release/$EXECUTABLE"
+    BUILD_ARGS=(-c release --arch arm64 --arch x86_64)
 else
     echo "🔨 Building RunwayLeft in Release mode..."
-    swift build -c release
-    BINARY=".build/release/$EXECUTABLE"
+    BUILD_ARGS=(-c release)
+fi
+swift build "${BUILD_ARGS[@]}"
+# Ask SwiftPM where it put the program; never write the folder here. It moved
+# between toolchains (.build/apple/Products/Release, later .build/out/...), and
+# the old folder kept a program from months before, which went into four
+# releases (1.14.0 to 1.14.3) under new version numbers.
+BINARY="$(swift build "${BUILD_ARGS[@]}" --show-bin-path)/$EXECUTABLE"
+[ -f "$BINARY" ] || { echo "❌ No program at $BINARY" >&2; exit 1; }
+NEWER_SOURCE="$(find Sources Package.swift -type f -newer "$BINARY" -print -quit)"
+if [ -n "$NEWER_SOURCE" ]; then
+    echo "❌ $BINARY is older than $NEWER_SOURCE: the build didn't make it." >&2
+    exit 1
 fi
 
 echo "📁 Creating app bundle structure at $BUNDLE_DIR..."
@@ -50,9 +60,9 @@ cat << 'EOF' > "$CONTENTS_DIR/Info.plist"
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.14.3</string>
+    <string>1.14.4</string>
     <key>CFBundleVersion</key>
-    <string>23</string>
+    <string>24</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>LSUIElement</key>
