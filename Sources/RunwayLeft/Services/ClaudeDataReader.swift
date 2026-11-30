@@ -19,6 +19,38 @@ class ClaudeDataReader {
     /// When the CLI was last attempted, successful or not.
     private var liveAttemptedAt: Date?
 
+    /// When the session window last showed that Claude keeps track of it; see
+    /// `sessionWindowIsTracked`. Kept across launches for the app itself.
+    private var sessionTrackedAt: Date? = ClaudeDataReader.storedSessionTrackedAt()
+    private static let sessionTrackedKey = "claudeSessionTrackedAt"
+    /// How long an idle "0% used, no reset time" still counts as a real window after the last sign of one.
+    static let sessionTrackedMemory: TimeInterval = 3 * 24 * 3600
+
+    /// Outside the app bundle (xctest) nothing is read from or written to defaults.
+    private static var keepsSessionTracking: Bool {
+        Bundle.main.bundleIdentifier?.hasPrefix("dev.runwayleft") == true
+    }
+
+    private static func storedSessionTrackedAt() -> Date? {
+        guard keepsSessionTracking else { return nil }
+        let seconds = UserDefaults.standard.double(forKey: sessionTrackedKey)
+        return seconds > 0 ? Date(timeIntervalSince1970: seconds) : nil
+    }
+
+    /// Whether a "Current session" line stands for a window Claude keeps track of.
+    ///
+    /// On plans without the five-hour limit the CLI sometimes still prints
+    /// "Current session: 0% used" with no reset time: the server sends the
+    /// window, but nothing is ever counted in it. A tracked window that hasn't
+    /// been used yet looks the same, so the line only counts when it shows
+    /// usage or a reset time, or did so recently.
+    static func sessionWindowIsTracked(usedPct: Double, reset: String, lastTracked: Date?, now: Date) -> (tracked: Bool, sign: Bool) {
+        if usedPct > 0 || !reset.isEmpty { return (true, true) }
+        guard let lastTracked else { return (false, false) }
+        let age = now.timeIntervalSince(lastTracked)
+        return (age >= 0 && age < sessionTrackedMemory, false)
+    }
+
     struct LiveSnapshot {
         var sessionUsedPct: Double?
         var sessionReset: String
@@ -165,6 +197,20 @@ class ClaudeDataReader {
             var probe = ClaudeUsageData()
             fetchLiveCLIUsage(&probe)
             liveAttemptedAt = now
+
+            if let sessionPct = probe.sessionUsedPct {
+                let verdict = Self.sessionWindowIsTracked(usedPct: sessionPct, reset: probe.sessionReset, lastTracked: sessionTrackedAt, now: now)
+                if verdict.sign {
+                    sessionTrackedAt = now
+                    if Self.keepsSessionTracking {
+                        UserDefaults.standard.set(now.timeIntervalSince1970, forKey: Self.sessionTrackedKey)
+                    }
+                }
+                if !verdict.tracked {
+                    probe.sessionUsedPct = nil
+                    probe.sessionReset = ""
+                }
+            }
 
             if probe.hasLiveStatus {
                 liveSnapshot = LiveSnapshot(from: probe)

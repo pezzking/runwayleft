@@ -60,7 +60,7 @@ RunwayLeft appears in the menu bar. Full install notes, upgrading, and building 
 
 ### Subscription limits
 
-- **Claude Code.** Weekly across all models, the weekly model-specific limit, and the current session where the plan has one, each with its reset time, exactly as `claude -p /usage` reports them. Plans without a session window show the two weekly limits only. If the local session has expired, the card says so instead of showing zeros.
+- **Claude Code.** Weekly across all models, the weekly model-specific limit, and the current session where the plan has one, each with its reset time, exactly as `claude -p /usage` reports them. Plans without a session window show the two weekly limits only. A session that Claude reports as 0% with no reset time, as it does on those plans now and then, is left out too. If the local session has expired, the card says so instead of showing zeros.
 - **OpenAI Codex.** Both rate-limit windows, the 5-hour session and the 7-day allowance, plus your plan, the configured model, and any limit-reset credits with their expiry.
 - **Reset times** are shown under every bar, so you know whether to wait ten minutes or three days.
 

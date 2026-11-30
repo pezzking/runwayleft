@@ -45,4 +45,33 @@ final class ClaudeUsageParserTests: XCTestCase {
         XCTAssertEqual(data.weekFablePct, 7)
         XCTAssertEqual(data.weekModelLabel, "Fable")
     }
+
+    /// What the CLI prints for a window the server sends but never counts in.
+    func testSessionLineWithoutAResetTimeIsParsedAsItIs() {
+        var data = ClaudeUsageData()
+        ClaudeDataReader.parseUsageText("""
+        Current session: 0% used
+        Current week (all models): 23% used · resets Dec 6 at 5:59pm (Europe/Amsterdam)
+        """, into: &data)
+        XCTAssertEqual(data.sessionUsedPct, 0)
+        XCTAssertEqual(data.sessionReset, "")
+    }
+
+    func testAnIdleSessionWithoutResetOnlyCountsAfterARecentSignOfTracking() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func tracked(_ pct: Double, _ reset: String, last: Date?) -> (Bool, Bool) {
+            let v = ClaudeDataReader.sessionWindowIsTracked(usedPct: pct, reset: reset, lastTracked: last, now: now)
+            return (v.tracked, v.sign)
+        }
+        // Usage or a reset time is a sign of tracking in itself.
+        XCTAssertTrue(tracked(8, "5:19pm", last: nil) == (true, true))
+        XCTAssertTrue(tracked(0, "5:19pm", last: nil) == (true, true))
+        XCTAssertTrue(tracked(3, "", last: nil) == (true, true))
+        // 0% without a reset time: a plan without the limit, unless a sign was seen lately.
+        XCTAssertTrue(tracked(0, "", last: nil) == (false, false))
+        XCTAssertTrue(tracked(0, "", last: now.addingTimeInterval(-3600)) == (true, false))
+        XCTAssertTrue(tracked(0, "", last: now.addingTimeInterval(-ClaudeDataReader.sessionTrackedMemory)) == (false, false))
+        // A clock that went back doesn't keep the window alive.
+        XCTAssertTrue(tracked(0, "", last: now.addingTimeInterval(60)) == (false, false))
+    }
 }
