@@ -95,6 +95,35 @@ class UsageManager: ObservableObject {
     private var lastStatusFetch: Date?
     private let statusService: VendorStatusService
 
+    // MARK: - Updates
+
+    /// What is remembered about the look for a newer version; see `UpdateCheck`.
+    @Published var updateState = UpdateState() {
+        didSet {
+            // Switched by hand: start counting again, and look soon.
+            if oldValue.checkEnabled != updateState.checkEnabled {
+                updateState.fails = 0
+                updateState.paused = false
+                updateState.tried = 0
+                updateMessage = nil
+            }
+            updateState.save(to: defaults)
+        }
+    }
+    @Published var isCheckingForUpdate = false
+    /// What the last look by hand said.
+    @Published var updateMessage: UpdateCheck.Message?
+    @Published var brewState: UpdateCheck.BrewState = .idle
+    @Published var brewOutput = ""
+    /// Raised to bring the Updates card into view in Settings.
+    @Published var updatesFocusRequest = 0
+    /// Homebrew or the download page. Found once at launch; tests set it.
+    var updateHow: UpdateCheck.How = .page
+    /// The running version, nil for a development build, which is never compared.
+    let appVersion: String?
+    let updateService: UpdateService
+    private var updateTimer: Timer?
+
     // MARK: - LiteLLM
 
     @Published var liteLLMData = LiteLLMUsageData()
@@ -391,10 +420,14 @@ class UsageManager: ObservableObject {
         statusService: VendorStatusService = .shared,
         liteLLMReader: LiteLLMDataReader = LiteLLMDataReader(),
         credentialStore: CredentialStore = CredentialStore(),
+        updateService: UpdateService = .shared,
+        appVersion: String? = UsageManager.bundleVersion,
         autoStart: Bool = true
     ) {
         self.defaults = defaults
         self.statusService = statusService
+        self.updateService = updateService
+        self.appVersion = appVersion
         self.liteLLMReader = liteLLMReader
         self.credentialStore = credentialStore
 
@@ -454,11 +487,22 @@ class UsageManager: ObservableObject {
         _menuBarBrandIcons = Published(initialValue: defaults.object(forKey: Keys.menuBarBrandIcons) as? Bool ?? true)
         _menuBarStatusAlerts = Published(initialValue: defaults.object(forKey: Keys.menuBarStatusAlerts) as? Bool ?? true)
         _vendorStatusEnabled = Published(initialValue: defaults.object(forKey: Keys.vendorStatusEnabled) as? Bool ?? true)
+        _updateState = Published(initialValue: UpdateState.load(from: defaults))
 
         if autoStart {
             refreshLaunchAtLoginStatus()
             refreshData()
             setupTimer()
+            // The look for a newer version has its own slow timer, so it also
+            // runs with the refresh interval on "Manual only".
+            updateHow = Self.detectUpdateHow()
+            HomebrewRunner.removeStaleLogs()
+            updateTick()
+            let slow = Timer.scheduledTimer(withTimeInterval: 30 * 60, repeats: true) { [weak self] _ in
+                self?.updateTick()
+            }
+            slow.tolerance = 5 * 60
+            updateTimer = slow
             // Re-clamp the popover when a monitor is connected or disconnected.
             screenObserver = NotificationCenter.default.addObserver(
                 forName: NSApplication.didChangeScreenParametersNotification,

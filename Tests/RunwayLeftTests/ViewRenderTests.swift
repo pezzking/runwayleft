@@ -37,6 +37,13 @@ final class ViewRenderTests: XCTestCase {
         }
     }
 
+    /// Never asks GitHub.
+    private final class OfflineUpdateService: UpdateService {
+        override func latest(completion: @escaping (UpdateCheck.Answer) -> Void) {
+            completion(.unreachable("offline (test)"))
+        }
+    }
+
     private func makeManager(textSize: TextSize, withLiteLLM: Bool = false, healthyStatus: Bool = false) -> UsageManager {
         // In memory on purpose: a UserDefaults suite leaves an empty plist in
         // ~/Library/Preferences for every test, even after removePersistentDomain.
@@ -50,7 +57,14 @@ final class ViewRenderTests: XCTestCase {
         let credentials = CredentialStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent("runwayleft-render-\(UUID().uuidString)", isDirectory: true))
 
         // autoStart: false means nothing fetches; status data below is injected directly.
-        let manager = UsageManager(defaults: defaults, statusService: OfflineStatusService(), credentialStore: credentials, autoStart: false)
+        let manager = UsageManager(
+            defaults: defaults,
+            statusService: OfflineStatusService(),
+            credentialStore: credentials,
+            updateService: OfflineUpdateService(),
+            appVersion: "1.14.1",
+            autoStart: false
+        )
         manager.textSize = textSize
 
         if withLiteLLM {
@@ -228,6 +242,9 @@ final class ViewRenderTests: XCTestCase {
         let width = TextSize.medium.popoverWidth
         let manager = makeManager(textSize: .medium, withLiteLLM: true, healthyStatus: true)
         manager.setPopoverHeight(UsageManager.maxPopoverHeightForTests, persist: false)
+        // As after a look that found nothing newer.
+        manager.updateState.latest = "1.14.1"
+        manager.updateState.last = Date().timeIntervalSince1970
 
         // Tabs at their natural height, unclamped: header + content column.
         func tab(_ selected: AppTab, height: CGFloat, name: String) throws {
@@ -262,7 +279,7 @@ final class ViewRenderTests: XCTestCase {
             spendTracking: .passed("Daily activity available (today: 35.0K tokens, 12 requests)"),
             state: .connected
         )
-        try tab(.settings, height: 2_020, name: "settings.png")
+        try tab(.settings, height: 2_200, name: "settings.png")
 
         // Menu bar strip at 3x with an outage on Claude so the outline shows.
         manager.claudeStatus = try VendorStatusService.parse(Data("""
@@ -345,8 +362,111 @@ final class ViewRenderTests: XCTestCase {
         manager.setPopoverHeight(1_200, persist: false)
         try render(manager, name: "overview-medium-no-claude-session")
         manager.selectedTab = .settings
-        manager.setPopoverHeight(2_020, persist: false)
+        manager.setPopoverHeight(2_200, persist: false)
         try render(manager, name: "settings-medium-no-claude-session")
+    }
+
+    /// The header note and the Updates card in every state it can be in.
+    /// Nothing is asked and Homebrew is never started: the state is set by hand.
+    func testUpdatesCardRendersInEveryState() throws {
+        func draw(_ name: String, _ prepare: (UsageManager) -> Void) throws {
+            let manager = makeManager(textSize: .medium)
+            prepare(manager)
+            let view = ZStack {
+                Color(white: 0.16)
+                VStack(spacing: 0) {
+                    HeaderView(manager: manager, selectedTab: .constant(.settings))
+                    SettingsView(manager: manager).updatesSection.padding(14)
+                    Spacer(minLength: 0)
+                }
+            }
+            .environment(\.textScale, TextSize.medium.scale)
+            let hosting = NSHostingView(rootView: view)
+            hosting.frame = NSRect(x: 0, y: 0, width: TextSize.medium.popoverWidth, height: 560)
+            let window = NSWindow(contentRect: hosting.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.appearance = NSAppearance(named: .darkAqua)
+            window.contentView = hosting
+            hosting.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+            let rep = try XCTUnwrap(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
+            hosting.cacheDisplay(in: hosting.bounds, to: rep)
+            XCTAssertGreaterThan(rep.pixelsWide, 0)
+            if let dir = snapshotDir, let png = rep.representation(using: .png, properties: [:]) {
+                try png.write(to: dir.appendingPathComponent("updates-\(name).png"))
+            }
+        }
+        func available(_ manager: UsageManager, how: UpdateCheck.How) {
+            manager.updateState.latest = "1.15.0"
+            manager.updateState.last = Date().timeIntervalSince1970
+            manager.updateHow = how
+        }
+        let brew = UpdateCheck.How.brew(UpdateCheck.brewLine)
+        let said = "brew update\nAlready up-to-date.\nbrew upgrade --cask runwayleft\n==> Upgrading 1 outdated package"
+
+        try draw("unknown") { _ in }
+        try draw("newest") { m in
+            m.updateState.latest = "1.14.1"
+            m.updateState.last = Date().timeIntervalSince1970
+            m.updateMessage = .init(text: "You have the newest version.")
+        }
+        try draw("paused") { m in
+            m.updateState.fails = 3
+            m.updateState.paused = true
+            m.updateMessage = .init(text: "GitHub can't be reached from this Mac.", isProblem: true)
+        }
+        try draw("page") { m in available(m, how: .page) }
+        try draw("brew") { m in available(m, how: brew) }
+        try draw("brew-running") { m in
+            available(m, how: brew)
+            m.brewState = .running
+            m.brewOutput = said
+        }
+        try draw("brew-done") { m in
+            available(m, how: brew)
+            m.brewState = .done
+            m.brewOutput = said
+        }
+        try draw("brew-failed") { m in
+            available(m, how: brew)
+            m.brewState = .failed
+            m.brewOutput = said + "\nError: Download failed on Cask 'runwayleft'"
+            m.updateState.skip = "1.15.0"
+        }
+    }
+
+    /// "Check for Updates…" asks before the popover is there; the header note
+    /// asks while it is. Either way Settings must end up showing the card.
+    func testSettingsScrollsToTheUpdatesCardWhenAsked() throws {
+        func draw(_ name: String, askBeforeMount: Bool) throws {
+            let manager = makeManager(textSize: .medium)
+            manager.updateMessage = .init(text: "You have the newest version.")
+            manager.setPopoverHeight(700, persist: false)
+            if askBeforeMount { manager.showUpdatesInSettings() }
+
+            let root = ZStack {
+                Color(white: 0.16)
+                MainPopoverView(manager: manager)
+            }
+            let hosting = NSHostingView(rootView: root)
+            hosting.frame = NSRect(x: 0, y: 0, width: manager.textSize.popoverWidth, height: 700)
+            let window = NSWindow(contentRect: hosting.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+            window.appearance = NSAppearance(named: .darkAqua)
+            window.contentView = hosting
+            hosting.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            if !askBeforeMount { manager.showUpdatesInSettings() }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.7))
+            hosting.layoutSubtreeIfNeeded()
+
+            XCTAssertEqual(manager.selectedTab, .settings)
+            let rep = try XCTUnwrap(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
+            hosting.cacheDisplay(in: hosting.bounds, to: rep)
+            if let dir = snapshotDir, let png = rep.representation(using: .png, properties: [:]) {
+                try png.write(to: dir.appendingPathComponent("updates-scroll-\(name).png"))
+            }
+        }
+        try draw("asked-before-open", askBeforeMount: true)
+        try draw("asked-while-open", askBeforeMount: false)
     }
 
     func testDetailTabsRender() throws {

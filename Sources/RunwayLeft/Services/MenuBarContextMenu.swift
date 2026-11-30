@@ -7,6 +7,7 @@ enum MenuBarContextMenu {
         case refresh
         case openTab(AppTab)
         case toggleLaunchAtLogin
+        case checkForUpdates
         case quit
     }
 
@@ -25,6 +26,7 @@ enum MenuBarContextMenu {
     struct Context: Equatable {
         var isRefreshing: Bool = false
         var launchAtLogin: Bool = false
+        var isCheckingForUpdate: Bool = false
     }
 
     static func items(_ context: Context) -> [Item] {
@@ -34,6 +36,7 @@ enum MenuBarContextMenu {
             Item(title: "Open Overview", action: .openTab(.overview)),
             Item(title: "Settings…", action: .openTab(.settings)),
             Item(title: "Launch at Login", action: .toggleLaunchAtLogin, isChecked: context.launchAtLogin),
+            Item(title: "Check for Updates…", action: .checkForUpdates, isEnabled: !context.isCheckingForUpdate),
             .separator,
             Item(title: "Quit RunwayLeft", action: .quit, keyEquivalent: "q"),
         ]

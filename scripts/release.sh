@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Makes a release of RunwayLeft on this Mac: tests, a universal build signed with
 # the "Developer ID Application" certificate, Apple's check (notarization), a
-# .dmg and a .zip, and after a question the tag and the GitHub release.
+# .dmg and a .zip, and after a question the tag, the GitHub release and the
+# Homebrew cask. Running copies learn of the release from GitHub's list of
+# releases (Sources/RunwayLeft/Services/UpdateCheck.swift), so it must not be
+# a draft or a prerelease.
 #
 #   scripts/release.sh --notes "<what changed>"   build, show what was made, ask, publish
 #   scripts/release.sh --build-only               build, sign and pack; nothing leaves this Mac
@@ -18,11 +21,14 @@
 #
 # Apple's check uploads the app, so a release asks for it only after its
 # question. The version is the one in build_app.sh; raise it there and commit
-# before a release. Afterwards the cask in the tap gets the new version and the
-# checksum of the .zip, which this script prints at the end.
+# before a release. The cask is changed in Homebrew's own clone of the tap
+# (brew tap pezzking/tap), so `brew style` and `brew audit` can read it there
+# before it is pushed.
 set -euo pipefail
 
 GH_REPO="${RUNWAYLEFT_GH_REPO:-pezzking/runwayleft}"
+TAP="pezzking/homebrew-tap"   # brew install --cask pezzking/tap/runwayleft
+CASK="Casks/runwayleft.rb"
 NOTARY="${RUNWAYLEFT_NOTARY_PROFILE:-kubedog-notary}"
 APP_NAME="RunwayLeft"
 
@@ -55,7 +61,7 @@ DMG="$DIST/$APP_NAME-$V.dmg"
 ZIP="$DIST/$APP_NAME-$V.zip"
 trap 'rm -rf "$WORK"' EXIT
 
-for tool in swift codesign hdiutil ditto xcrun spctl shasum lipo gh; do
+for tool in swift codesign hdiutil ditto xcrun spctl shasum lipo gh brew; do
     command -v "$tool" >/dev/null || stop "$tool isn't installed"
 done
 # The certificate is found by its kind, so no name is written here.
@@ -75,6 +81,10 @@ if [ "$BUILD_ONLY" = 0 ]; then
     [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || stop "main here and on the server differ; push or pull first"
     git rev-parse -q --verify "refs/tags/$TAG" >/dev/null && stop "the tag $TAG exists already; raise the version in build_app.sh"
     gh release view "$TAG" --repo "$GH_REPO" >/dev/null 2>&1 && stop "$GH_REPO has a release $TAG already"
+    TAP_DIR="$(brew --repo)/Library/Taps/$TAP"
+    [ -f "$TAP_DIR/$CASK" ] || stop "the tap isn't here; run: brew tap pezzking/tap"
+    [ -z "$(git -C "$TAP_DIR" status --porcelain)" ] || stop "the tap at $TAP_DIR has changes that aren't committed"
+    git -C "$TAP_DIR" pull -q --ff-only || stop "the tap at $TAP_DIR couldn't be brought up to date"
 elif [ -n "$(git status --porcelain)" ]; then
     echo "Note: there are changes that aren't committed (fine for --build-only)."
 fi
@@ -156,7 +166,7 @@ fi
 
 echo
 echo "Next: the app goes to Apple for its check (the files and their checksums change with that),"
-echo "then: the tag $TAG and a release $TAG on github.com/$GH_REPO."
+echo "then: the tag $TAG, a release $TAG on github.com/$GH_REPO, and the cask in $TAP."
 printf 'Type the version (%s) to go on, anything else to stop: ' "$V"
 read -r answer
 [ "$answer" = "$V" ] || stop "nothing was uploaded"
@@ -167,10 +177,21 @@ mac_pack apple 1
 say "Tag and release"
 git tag -a "$TAG" -m "$NOTES"
 git push -q origin "$TAG"   # this tag alone, never --tags
-gh release create "$TAG" --repo "$GH_REPO" --title "$APP_NAME $V" --notes "$NOTES" \
+gh release create "$TAG" --repo "$GH_REPO" --verify-tag --title "$APP_NAME $V" --notes "$NOTES
+
+**Install:** \`brew install --cask pezzking/tap/runwayleft\`, or the \`.dmg\` below. Signed with a Developer ID and checked by Apple." \
     "$DMG" "$DMG.sha256" "$ZIP" "$ZIP.sha256"
 
-say "Done"
-echo "For Casks/runwayleft.rb in the tap:"
-echo "  version \"$V\""
-echo "  sha256 \"$(cut -d' ' -f1 "$ZIP.sha256")\""
+say "Homebrew cask"
+# Only the version and the checksum of the .zip change; the rest of the cask stays as it is.
+SUM="$(cut -d' ' -f1 "$ZIP.sha256")"
+cask_stop() { git -C "$TAP_DIR" checkout -q -- "$CASK"; stop "$1 The release is out, the cask isn't: put version \"$V\" and sha256 \"$SUM\" in $TAP_DIR/$CASK by hand."; }
+/usr/bin/sed -i '' -E "s/^  version \"[^\"]*\"/  version \"$V\"/; s/^  sha256 \"[^\"]*\"/  sha256 \"$SUM\"/" "$TAP_DIR/$CASK"
+grep -q "^  version \"$V\"" "$TAP_DIR/$CASK" && grep -q "^  sha256 \"$SUM\"" "$TAP_DIR/$CASK" || cask_stop "The cask doesn't have the lines this script changes."
+brew style --cask runwayleft || cask_stop "brew style isn't content with the cask."
+brew audit --cask --strict runwayleft || cask_stop "brew audit isn't content with the cask."
+git -C "$TAP_DIR" commit -q -m "Update runwayleft to $V" -- "$CASK"
+git -C "$TAP_DIR" push -q origin HEAD
+
+say "Done: https://github.com/$GH_REPO/releases/tag/$TAG"
+echo "Try it: brew upgrade --cask runwayleft, or \"Update with Homebrew\" in Settings of a running copy."

@@ -31,6 +31,13 @@ final class MenuBarContextMenuTests: XCTestCase {
         XCTAssertEqual(on?.action, .toggleLaunchAtLogin)
     }
 
+    func testCheckForUpdatesIsDisabledWhileLooking() {
+        let idle = item("Check for Updates…", in: MenuBarContextMenu.items(.init()))
+        XCTAssertEqual(idle?.action, .checkForUpdates)
+        XCTAssertEqual(idle?.isEnabled, true)
+        XCTAssertEqual(item("Check for Updates…", in: MenuBarContextMenu.items(.init(isCheckingForUpdate: true)))?.isEnabled, false)
+    }
+
     func testSeparatorsNeverLeadTrailOrDouble() {
         let items = MenuBarContextMenu.items(.init())
         XCTAssertFalse(items.first?.isSeparator ?? true)

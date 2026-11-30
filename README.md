@@ -22,7 +22,7 @@
 
 Claude Code and Codex meter you on rolling windows: a weekly allowance and, on most plans, a five-hour session. The numbers live behind CLI commands and hidden files, and you usually find out you are near the ceiling when a request is refused. RunwayLeft puts the percentages in the menu bar, shows when each window resets, and tells you when the provider itself is having a bad day.
 
-Everything is read from your own machine. The only network calls are the two public status pages and, if you configure it, your own LiteLLM proxy.
+Everything is read from your own machine. The only network calls are the two public status pages, a look at GitHub for a newer version, and, if you configure it, your own LiteLLM proxy.
 
 ---
 
@@ -71,7 +71,7 @@ RunwayLeft appears in the menu bar. Full install notes, upgrading, and building 
 - Brand icons or plain "C" and "X" labels, and a per-provider show/hide toggle.
 - When a provider's status page reports a problem, its metric gets an outline: orange for degraded, red for an outage.
 - A live preview in Settings shows exactly what the menu bar will look like.
-- Right-click (or Control-click) the item for a quick menu: Refresh Now, Open Overview, Settings, Launch at Login, and Quit.
+- Right-click (or Control-click) the item for a quick menu: Refresh Now, Open Overview, Settings, Launch at Login, Check for Updates, and Quit.
 
 ### Provider status
 
@@ -108,11 +108,20 @@ The first version of this app re-parsed every Claude transcript from the day onc
 
 The refresh timer carries tolerance so macOS can coalesce wakeups, nothing animates while idle, and the menu bar image is redrawn only when its content changes.
 
+### Updates
+
+A newer version is told, not installed. Every four hours RunwayLeft asks github.com which release is the newest. When yours is older, the header says so and Settings › Updates shows how to get it:
+
+- **Installed with Homebrew:** an **Update with Homebrew** button runs `brew update` and `brew upgrade --cask runwayleft` for you, shows what Homebrew says, and the new version opens when it is done. The line to run by hand is there too.
+- **Installed from the disk image:** a button opens the download page.
+
+One version can be skipped, **Look now** asks at once (so does Check for Updates in the right-click menu), and the look can be switched off. After a look that couldn't reach GitHub it waits a day; after three of those it pauses until you click Look now.
+
 ### Private by default
 
 - No accounts, no telemetry, no cloud sync.
 - Claude and Codex data comes from local files and local CLIs.
-- Network access is limited to the two status pages (read-only, no identifying data) and your own LiteLLM endpoint if you configure one.
+- Network access is limited to the two status pages (read-only, no identifying data), the look for a newer version on github.com (one request, nothing about you or your Mac in it), and your own LiteLLM endpoint if you configure one. The status pages and the look for a newer version can be switched off in Settings.
 - The LiteLLM key is stored as an owner-only file under `~/Library/Application Support/RunwayLeft/`, never in preferences.
 
 ---
@@ -156,7 +165,7 @@ Releases after 1.14.0 are signed with a Developer ID and notarized by Apple, so 
 xattr -dr com.apple.quarantine /Applications/RunwayLeft.app
 ```
 
-Upgrade with `brew upgrade --cask runwayleft`. Settings carry over.
+Upgrade with `brew upgrade --cask runwayleft`, or from Settings (see [Updates](#updates)). Settings carry over.
 
 ### Build from source
 

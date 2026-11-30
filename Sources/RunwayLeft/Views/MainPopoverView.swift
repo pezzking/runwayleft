@@ -6,6 +6,7 @@ struct MainPopoverView: View {
     @State private var headerHeight: CGFloat = 0
     @State private var contentHeight: CGFloat = 0
     @State private var gripHeight: CGFloat = 0
+    @State private var handledUpdatesFocus = 0
 
     init(manager: UsageManager = .shared) {
         self._manager = ObservedObject(wrappedValue: manager)
@@ -19,14 +20,23 @@ struct MainPopoverView: View {
             Divider()
                 .opacity(0.35)
 
-            ScrollView(.vertical, showsIndicators: true) {
-                tabContent
-                    .frame(maxWidth: .infinity, alignment: .topLeading)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 14)
-                    .readHeight { contentHeight = $0; reportFit() }
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: true) {
+                    tabContent
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 14)
+                        .readHeight { contentHeight = $0; reportFit() }
+                }
+                .frame(maxHeight: .infinity)
+                // "Check for Updates…" and the header note lead to the Updates
+                // card, which sits low in Settings. The menu asks while the
+                // popover is still closed, so a request is also taken up when
+                // this view appears or the popover opens, not only on change.
+                .onAppear { showUpdatesIfAsked(proxy) }
+                .onChange(of: manager.updatesFocusRequest) { _ in showUpdatesIfAsked(proxy) }
+                .onChange(of: manager.isPopoverPresented) { _ in showUpdatesIfAsked(proxy) }
             }
-            .frame(maxHeight: .infinity)
 
             ResizeGrip(manager: manager)
                 .readHeight { gripHeight = $0; reportFit() }
@@ -53,6 +63,15 @@ struct MainPopoverView: View {
             ModelBreakdownView(manager: manager)
         case .settings:
             SettingsView(manager: manager)
+        }
+    }
+
+    private func showUpdatesIfAsked(_ proxy: ScrollViewProxy) {
+        guard manager.updatesFocusRequest != handledUpdatesFocus else { return }
+        handledUpdatesFocus = manager.updatesFocusRequest
+        // Wait for the Settings tab to be laid out.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            proxy.scrollTo(SettingsView.updatesAnchor, anchor: .top)
         }
     }
 

@@ -56,6 +56,18 @@ struct HeaderView: View {
                         .appFont(.caption, weight: .medium)
                         .foregroundColor(.secondary)
                         .lineLimit(1)
+
+                    if let version = manager.updateToAnnounce {
+                        Button(action: { manager.showUpdatesInSettings() }) {
+                            Text("\(version) is available")
+                                .appFont(.caption, weight: .semibold)
+                                .monospacedDigit()
+                                .foregroundColor(MacTheme.accentBlue)
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(.plain)
+                        .help("RunwayLeft \(version) is out; you have \(manager.appVersion ?? "an older one"). Click for how to update.")
+                    }
                 }
 
                 Spacer(minLength: 6)

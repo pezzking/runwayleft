@@ -2,8 +2,9 @@ import Foundation
 
 /// Fetches the public Statuspage summary feeds for Anthropic and OpenAI.
 ///
-/// This is the only network access in the app. It is read-only, sends no
-/// identifying data, and can be switched off in Settings.
+/// Read-only, sends no identifying data, and can be switched off in Settings.
+/// The app's other network access is the look for a new version
+/// (`UpdateService`) and a LiteLLM proxy the user configures.
 class VendorStatusService {
     static let shared = VendorStatusService()
 

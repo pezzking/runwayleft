@@ -4,6 +4,9 @@ import AppKit
 struct SettingsView: View {
     @ObservedObject var manager: UsageManager
 
+    /// Where the popover scrolls to for "Check for Updates…" and the header note.
+    static let updatesAnchor = "settings-updates"
+
     private var heightBinding: Binding<Double> {
         Binding(
             get: { Double(manager.effectivePopoverHeight) },
@@ -50,6 +53,7 @@ struct SettingsView: View {
             providerStatusSection
             liteLLMSection
             sourcesSection
+            updatesSection
             aboutSection
         }
         .onAppear {
@@ -253,7 +257,7 @@ struct SettingsView: View {
         SettingsSection(title: "Provider status") {
             ToggleRow(
                 title: "Check provider status pages",
-                subtitle: "Polls status.claude.com and status.openai.com (public, read-only, at most every five minutes). Apart from a LiteLLM proxy you configure below, this is the app's only network access.",
+                subtitle: "Polls status.claude.com and status.openai.com (public, read-only, at most every five minutes). Apart from the look for a new version and a LiteLLM proxy you configure below, this is the app's only network access.",
                 isOn: $manager.vendorStatusEnabled
             )
 
@@ -438,6 +442,167 @@ struct SettingsView: View {
         }
     }
 
+    // MARK: - Updates
+
+    /// Not private: the render test draws this card alone in each of its states.
+    var updatesSection: some View {
+        SettingsSection(title: "Updates") {
+            ToggleRow(
+                title: "Look automatically for new versions",
+                subtitle: "Asks github.com every four hours which version is the newest. Nothing about you or this Mac is sent, and nothing is installed by itself.",
+                isOn: $manager.updateState.checkEnabled
+            )
+
+            if manager.updateState.checkEnabled && manager.updateState.paused {
+                UpdateNote(
+                    text: "Paused: github.com couldn't be reached three times, a day apart. Look now tries once more, and an answer starts the look again.",
+                    kind: .warning
+                )
+            }
+
+            Divider().opacity(0.3)
+
+            if let version = manager.availableUpdate {
+                updateAvailable(version)
+            } else {
+                updateLookRow
+            }
+        }
+        .id(Self.updatesAnchor)
+    }
+
+    private var updateLookRow: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Text(updateLookText)
+                    .appFont(.caption)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Button(action: { manager.checkForUpdate(byHand: true) }) {
+                    HStack(spacing: 4) {
+                        if manager.isCheckingForUpdate {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                        Text("Look now")
+                    }
+                    .appFont(.caption, weight: .semibold)
+                }
+                .controlSize(.small)
+                .disabled(manager.isCheckingForUpdate)
+            }
+
+            if let message = manager.updateMessage {
+                UpdateNote(text: message.text, kind: message.isProblem ? .warning : .good)
+            }
+        }
+    }
+
+    private var updateLookText: String {
+        if manager.appVersion == nil { return "A development build has no version to compare." }
+        if manager.isCheckingForUpdate { return "Asking github.com…" }
+        if manager.updateState.last > 0 && !manager.updateState.latest.isEmpty {
+            return "No newer version was found at the last look."
+        }
+        return "Not known yet: GitHub hasn't answered."
+    }
+
+    @ViewBuilder
+    private func updateAvailable(_ version: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("RunwayLeft \(version) is available. You have \(manager.appVersion ?? "an older version").")
+                .appFont(.body, weight: .semibold)
+                .monospacedDigit()
+                .fixedSize(horizontal: false, vertical: true)
+
+            switch manager.updateHow {
+            case .brew(let line):
+                updateWithHomebrew(line)
+            case .page:
+                updateHint("The download page has the disk image. It opens in your browser; drag the new app over the old one.")
+                Button("Open the download page") {
+                    NSWorkspace.shared.open(UpdateCheck.pageURL)
+                }
+                .controlSize(.small)
+            }
+
+            if let message = manager.updateMessage, message.isProblem {
+                UpdateNote(text: message.text, kind: .warning)
+            }
+
+            if manager.updateState.skip == version {
+                updateHint("Not shown in the header for this version.")
+            } else {
+                Button("Don't remind me of this version") { manager.skipAvailableUpdate() }
+                    .buttonStyle(.link)
+                    .appFont(.caption)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func updateWithHomebrew(_ line: String) -> some View {
+        switch manager.brewState {
+        case .idle:
+            updateHint("Homebrew installed this copy and can update it. It downloads the new version from GitHub and replaces this one; nothing else is updated. RunwayLeft closes and opens again when that is done.")
+            Button("Update with Homebrew") { manager.startHomebrewUpdate() }
+                .controlSize(.small)
+            updateHint("Or run this in a terminal:")
+            brewLineRow(line)
+        case .running:
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Homebrew is updating RunwayLeft. This can take a few minutes.")
+                    .appFont(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        case .done:
+            UpdateNote(text: "Homebrew is done. The new RunwayLeft runs after a restart.", kind: .good)
+            Button("Restart RunwayLeft") { manager.restartApp() }
+                .controlSize(.small)
+        case .failed:
+            UpdateNote(
+                text: "Homebrew didn't finish; RunwayLeft changed nothing. What it said is below. You can try again, or run the line in a terminal:",
+                kind: .warning
+            )
+            brewLineRow(line)
+            Button("Try again") { manager.startHomebrewUpdate() }
+                .controlSize(.small)
+        }
+
+        if !manager.brewOutput.isEmpty {
+            Text(manager.brewOutput)
+                .appFont(.micro, design: .monospaced)
+                .foregroundColor(.secondary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func brewLineRow(_ line: String) -> some View {
+        HStack(spacing: 8) {
+            Text(line)
+                .appFont(.caption, design: .monospaced)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Button("Copy") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(line, forType: .string)
+            }
+            .controlSize(.small)
+        }
+    }
+
+    private func updateHint(_ text: String) -> some View {
+        Text(text)
+            .appFont(.caption)
+            .foregroundColor(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
     private func sourceExists(_ path: String) -> Bool {
         FileManager.default.fileExists(
             atPath: NSString(string: path).expandingTildeInPath
@@ -543,6 +708,25 @@ struct ConnectionTestLine: View {
                     .foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+        }
+    }
+}
+
+/// A line of plain words with a mark in front: something went well, or needs a look.
+struct UpdateNote: View {
+    enum Kind { case good, warning }
+
+    let text: String
+    let kind: Kind
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: kind == .good ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                .appFont(.caption, weight: .semibold)
+                .foregroundColor(kind == .good ? MacTheme.success : MacTheme.warning)
+            Text(text)
+                .appFont(.caption)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

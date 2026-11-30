@@ -67,7 +67,11 @@ final class StatusItemMenuController: NSObject {
     private func showMenu(below button: NSStatusBarButton) {
         let manager = UsageManager.shared
         manager.refreshLaunchAtLoginStatus()
-        items = MenuBarContextMenu.items(.init(isRefreshing: manager.isRefreshing, launchAtLogin: manager.launchAtLogin))
+        items = MenuBarContextMenu.items(.init(
+            isRefreshing: manager.isRefreshing,
+            launchAtLogin: manager.launchAtLogin,
+            isCheckingForUpdate: manager.isCheckingForUpdate
+        ))
 
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -104,6 +108,12 @@ final class StatusItemMenuController: NSObject {
             }
         case .toggleLaunchAtLogin:
             manager.setLaunchAtLogin(!manager.launchAtLogin)
+        case .checkForUpdates:
+            // Looks at once and opens Settings with the answer.
+            manager.checkForUpdateFromMenu()
+            DispatchQueue.main.async {
+                manager.isPopoverPresented = true
+            }
         case .quit:
             NSApp.terminate(nil)
         }
