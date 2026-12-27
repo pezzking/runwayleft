@@ -8,7 +8,8 @@ struct CodexDetailView: View {
             CodexStatusCard(
                 codex: manager.codexData,
                 status: manager.codexStatus,
-                statusEnabled: manager.vendorStatusEnabled
+                statusEnabled: manager.vendorStatusEnabled,
+                checkingLimits: manager.isRefreshing
             )
 
             ServiceStatusCard(

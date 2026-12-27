@@ -199,6 +199,29 @@ final class CodexRateLimitTests: XCTestCase {
         XCTAssertEqual(data.sessionLimitUsedPct, 33, "the 5-hour window comes from the older line")
     }
 
+    func testReverseScanReassemblesLongLinesAndAcceptsAnUnterminatedLastRecord() throws {
+        let file = tempDir.appendingPathComponent("sessions/2026/09/08/rollout.jsonl")
+        let older = #"{"payload":{"rate_limits":{"primary":{"used_percent":10},"secondary":{"used_percent":20}}}}"#
+        let long = #"{"payload":{"padding":"\#(String(repeating: "x", count: 600_000))","rate_limits":{"primary":{"used_percent":42}}}}"#
+        let last = #"{"payload":{"rate_limits":{"secondary":{"used_percent":75}}}}"#
+        try [older, long, "not json", last].joined(separator: "\n").write(to: file, atomically: true, encoding: .utf8)
+
+        var data = CodexUsageData()
+        reader().fillRateLimitsFromSessionLogs(into: &data)
+        XCTAssertEqual(data.weeklyLimitUsedPct, 75)
+        XCTAssertEqual(data.sessionLimitUsedPct, 42)
+    }
+
+    func testReverseScanFindsFirstRecordWithDelimiterAtBlockBoundary() throws {
+        let file = tempDir.appendingPathComponent("sessions/2026/09/08/rollout.jsonl")
+        let first = #"{"payload":{"rate\u005flimits":{"primary":{"used_percent":12}}}}"#
+        let rest = "\n" + String(repeating: " ", count: 256 * 1024 - 2) + "\n"
+        try (first + rest).write(to: file, atomically: false, encoding: .utf8)
+        var data = CodexUsageData()
+        reader().fillRateLimitsFromSessionLogs(into: &data)
+        XCTAssertEqual(data.sessionLimitUsedPct, 12)
+    }
+
     func testSessionLogsNeverOverwriteLiveWindows() throws {
         let epoch = Date().timeIntervalSince1970
         try writeSessionLog([

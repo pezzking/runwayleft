@@ -76,8 +76,10 @@ class UsageManager: ObservableObject {
     @Published var claudeData = ClaudeUsageData()
     @Published var codexData = CodexUsageData()
     @Published var combinedDailyPoints: [CombinedDailyPoint] = []
-    @Published var lastRefreshed: Date = Date()
-    @Published var isRefreshing: Bool = false
+    enum RefreshPhase { case idle, readingUsage, checkingLimits }
+    @Published var lastRefreshed: Date?
+    @Published var refreshPhase: RefreshPhase = .idle
+    var isRefreshing: Bool { refreshPhase != .idle }
     @Published var selectedTab: AppTab = .overview
     /// Whether the menu bar popover is open. Bound to the `MenuBarExtra` scene through
     /// MenuBarExtraAccess, so setting it opens or closes the popover and clicks keep it in sync.
@@ -531,21 +533,41 @@ class UsageManager: ObservableObject {
         refreshVendorStatus(force: force)
         refreshLiteLLM(force: force)
 
+        refreshUsage(force: force)
+    }
+
+    /// Keep a single writer for each incremental cache. On launch, publish
+    /// local totals before either CLI runs. Later refreshes keep the previous
+    /// limits visible until their replacements arrive.
+    func refreshUsage(force: Bool, claude: ClaudeDataReader = .shared, codex: CodexDataReader = .shared) {
         guard !isRefreshing else { return }
-        isRefreshing = true
-
-        // The readers keep incremental caches; this queue is their only caller.
+        refreshPhase = .readingUsage
+        let first = lastRefreshed == nil
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let claude = ClaudeDataReader.shared.fetchUsageData(forceLive: force)
-            let codex = CodexDataReader.shared.fetchUsageData(forceLive: force)
+            var claudeUsage = autoreleasepool { claude.readLocalUsage() }
+            var codexUsage = autoreleasepool { codex.readLocalUsage() }
+            DispatchQueue.main.async { [weak self, claudeUsage, codexUsage] in
+                guard let self else { return }
+                if first {
+                    self.claudeData = claudeUsage
+                    self.codexData = codexUsage
+                    self.recomputeCombinedPoints()
+                }
+                self.refreshPhase = .checkingLimits
+            }
 
-            DispatchQueue.main.async {
-                guard let self = self else { return }
-                self.claudeData = claude
-                self.codexData = codex
+            autoreleasepool { codex.applyLiveStatus(&codexUsage, force: force) }
+            DispatchQueue.main.async { [weak self, codexUsage] in
+                self?.codexData = codexUsage
+                self?.recomputeCombinedPoints()
+            }
+            autoreleasepool { claude.applyLiveStatus(&claudeUsage, force: force) }
+            DispatchQueue.main.async { [weak self, claudeUsage] in
+                guard let self else { return }
+                self.claudeData = claudeUsage
                 self.recomputeCombinedPoints()
                 self.lastRefreshed = Date()
-                self.isRefreshing = false
+                self.refreshPhase = .idle
             }
         }
     }

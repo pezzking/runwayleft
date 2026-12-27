@@ -10,6 +10,7 @@ struct OverviewView: View {
                 codex: manager.codexData,
                 litellm: manager.liteLLMEnabled ? manager.liteLLMData : nil
             )
+            .redacted(reason: manager.refreshPhase == .readingUsage && manager.lastRefreshed == nil ? .placeholder : [])
 
             VStack(alignment: .leading, spacing: 12) {
                 Eyebrow(title: "Subscription limits")
@@ -17,13 +18,15 @@ struct OverviewView: View {
                 ClaudeStatusCard(
                     claude: manager.claudeData,
                     status: manager.claudeStatus,
-                    statusEnabled: manager.vendorStatusEnabled
+                    statusEnabled: manager.vendorStatusEnabled,
+                    checkingLimits: manager.isRefreshing
                 )
 
                 CodexStatusCard(
                     codex: manager.codexData,
                     status: manager.codexStatus,
-                    statusEnabled: manager.vendorStatusEnabled
+                    statusEnabled: manager.vendorStatusEnabled,
+                    checkingLimits: manager.isRefreshing
                 )
 
                 if manager.liteLLMEnabled {

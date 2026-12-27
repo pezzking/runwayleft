@@ -3,8 +3,7 @@ import Foundation
 class ClaudeDataReader {
     static let shared = ClaudeDataReader()
 
-    /// The `claude -p /usage` call costs about two seconds of CPU, so it runs
-    /// at most this often unless the user presses Refresh.
+    /// Limit live CLI launches unless the user presses Refresh.
     static let liveStatusInterval: TimeInterval = 300
     /// A cached live snapshot older than this is discarded rather than shown.
     static let liveStatusMaxAge: TimeInterval = 1800
@@ -102,9 +101,7 @@ class ClaudeDataReader {
         } ?? ""
     }
 
-    /// - Parameter forceLive: re-run the `claude` CLI even if the cached
-    ///   quota snapshot is still fresh (the Refresh button passes true).
-    func fetchUsageData(forceLive: Bool = false) -> ClaudeUsageData {
+    func readLocalUsage() -> ClaudeUsageData {
         var data = ClaudeUsageData()
         let fileURL = URL(fileURLWithPath: statsFilePath)
 
@@ -166,9 +163,6 @@ class ClaudeDataReader {
         // stats-cache.json is only refreshed periodically and can lag by a day.
         mergeTodayLiveStatsFromTranscripts(&data)
 
-        // 3. Live subscription status from the claude CLI, throttled.
-        applyLiveStatus(&data, force: forceLive)
-
         return data
     }
 
@@ -189,7 +183,7 @@ class ClaudeDataReader {
         ))
     }
 
-    private func applyLiveStatus(_ data: inout ClaudeUsageData, force: Bool) {
+    func applyLiveStatus(_ data: inout ClaudeUsageData, force: Bool) {
         let now = Date()
         let attemptIsFresh = liveAttemptedAt.map { now.timeIntervalSince($0) < Self.liveStatusInterval } ?? false
 
@@ -224,6 +218,16 @@ class ClaudeDataReader {
         liveSnapshot?.apply(to: &data)
     }
 
+    /// Recent versions of /usage also compute activity stats by re-reading
+    /// every project. Only the quota check runs with transcript reads denied.
+    /// Paths are passed as sandbox parameters, never interpolated into policy.
+    static func quotaCommand(binary: String, projects: String, sandboxAvailable: Bool) -> (path: String, arguments: [String]) {
+        let arguments = ["-p", "/usage", "--output-format", "json", "--tools", "", "--no-session-persistence"]
+        guard sandboxAvailable else { return (binary, arguments) }
+        let profile = #"(version 1) (allow default) (deny file-read-data (subpath (param "TRANSCRIPTS")) (with no-log))"#
+        return ("/usr/bin/sandbox-exec", ["-D", "TRANSCRIPTS=\(projects)", "-p", profile, binary] + arguments)
+    }
+
     private func fetchLiveCLIUsage(_ data: inout ClaudeUsageData) {
         guard !claudeBinaryPath.isEmpty else { return }
 
@@ -234,15 +238,14 @@ class ClaudeDataReader {
 
         try? FileManager.default.createDirectory(at: workDirectory, withIntermediateDirectories: true)
 
+        let command = Self.quotaCommand(
+            binary: claudeBinaryPath,
+            projects: URL(fileURLWithPath: scanner.directory).resolvingSymlinksInPath().path,
+            sandboxAvailable: FileManager.default.isExecutableFile(atPath: "/usr/bin/sandbox-exec")
+        )
         let task = Process()
-        task.executableURL = URL(fileURLWithPath: claudeBinaryPath)
-        task.arguments = [
-            "-p", "/usage",
-            "--output-format", "json",
-            "--tools", "",
-            "--no-session-persistence"
-        ]
-
+        task.executableURL = URL(fileURLWithPath: command.path)
+        task.arguments = command.arguments
         task.currentDirectoryURL = workDirectory
 
         // Clean environment: avoid setting SHELL to prevent loading login shell configs (.zprofile, .zshrc)
@@ -253,6 +256,8 @@ class ClaudeDataReader {
         env["TERM"] = "dumb"
         env["CI"] = "1"
         env["NO_COLOR"] = "1"
+        // Skip loading user hooks, plugins and MCP servers for this check.
+        env["CLAUDE_CODE_SAFE_MODE"] = "1"
         env.removeValue(forKey: "SHELL")
         task.environment = env
 
@@ -263,7 +268,9 @@ class ClaudeDataReader {
 
         do {
             try task.run()
-            let deadline = Date().addingTimeInterval(15)
+            // The CLI can take ~20 seconds on a large installation. Local
+            // totals are already visible while this request is in flight.
+            let deadline = Date().addingTimeInterval(30)
             while task.isRunning && Date() < deadline {
                 Thread.sleep(forTimeInterval: 0.1)
             }

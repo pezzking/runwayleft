@@ -66,6 +66,7 @@ final class ViewRenderTests: XCTestCase {
             autoStart: false
         )
         manager.textSize = textSize
+        manager.lastRefreshed = Date()
 
         if withLiteLLM {
             var litellm = LiteLLMUsageData()
@@ -345,6 +346,17 @@ final class ViewRenderTests: XCTestCase {
             manager.setPopoverHeight(1_200, persist: false)
             try render(manager, name: "overview-\(size.rawValue)")
         }
+    }
+
+    func testFirstRefreshRendersWhileReadingUsageAndCheckingLimits() throws {
+        let manager = makeManager(textSize: .small, withLiteLLM: true)
+        manager.lastRefreshed = nil
+        manager.claudeData = ClaudeUsageData()
+        manager.codexData = CodexUsageData()
+        manager.refreshPhase = .readingUsage
+        try render(manager, name: "reading-usage")
+        manager.refreshPhase = .checkingLimits
+        try render(manager, name: "checking-limits", appearance: .aqua)
     }
 
     func testOverviewRendersInLightMode() throws {

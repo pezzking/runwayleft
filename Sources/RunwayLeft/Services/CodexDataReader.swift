@@ -74,9 +74,7 @@ class CodexDataReader {
         }
     }
 
-    /// - Parameter forceLive: query the app-server even if the cached limits
-    ///   are still fresh (the Refresh button passes true).
-    func fetchUsageData(forceLive: Bool = false) -> CodexUsageData {
+    func readLocalUsage() -> CodexUsageData {
         var data = CodexUsageData()
 
         // 1. Read Auth & Account Info from auth.json
@@ -119,16 +117,13 @@ class CodexDataReader {
             }
         }
 
-        // 3. Live rate limits, throttled; session logs as the fallback.
-        applyLiveStatus(&data, force: forceLive)
-
-        // 4. Read SQLite Database state_5.sqlite
+        // 3. Read SQLite Database state_5.sqlite
         readDatabase(into: &data)
 
         return data
     }
 
-    private func applyLiveStatus(_ data: inout CodexUsageData, force: Bool) {
+    func applyLiveStatus(_ data: inout CodexUsageData, force: Bool) {
         let now = Date()
         let attemptIsFresh = liveAttemptedAt.map { now.timeIntervalSince($0) < Self.liveStatusInterval } ?? false
 
@@ -315,17 +310,60 @@ class CodexDataReader {
             // Newest first, so once only the 5-hour slot is left, a file older
             // than five hours ends the scan rather than being read for nothing.
             if data.weeklyLimitUsedPct != nil, modified < sessionCutoff { break }
-            guard let contents = try? String(contentsOf: url, encoding: .utf8) else { continue }
-            for line in contents.split(separator: "\n").reversed() {
-                guard let lineData = line.data(using: .utf8),
-                      let root = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
-                      let payload = root["payload"] as? [String: Any],
-                      let rateLimits = payload["rate_limits"] as? [String: Any] else { continue }
-
-                Self.applyRateLimits(rateLimits, to: &data, onlyIfMissing: true, expiredBefore: now)
-                if data.sessionLimitUsedPct != nil && data.weeklyLimitUsedPct != nil { return }
-            }
+            if readLimitsBackwards(from: url, into: &data, now: now) { return }
         }
+    }
+
+    /// The newest snapshot is usually near EOF. Read one block at a time
+    /// and keep only the fragments of a record that straddles blocks.
+    private func readLimitsBackwards(from url: URL, into data: inout CodexUsageData, now: Date) -> Bool {
+        guard let file = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? file.close() }
+        guard var offset = try? file.seekToEnd() else { return false }
+        var fragments: [Data] = []
+        while offset > 0 {
+            let count = min(offset, 256 * 1024)
+            offset -= count
+            let result: Bool? = autoreleasepool {
+                guard (try? file.seek(toOffset: offset)) != nil,
+                      let block = try? file.read(upToCount: Int(count)),
+                      block.count == count else { return nil }
+                return block.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+                    var end = bytes.count
+                    while end > 0 {
+                        let newline = bytes[..<end].lastIndex(of: 0x0A)
+                        let start = newline.map { $0 + 1 } ?? 0
+                        var line = block[start..<end]
+                        if newline == nil && offset > 0 {
+                            fragments.append(line)
+                            break
+                        }
+                        for fragment in fragments.reversed() { line.append(fragment) }
+                        fragments.removeAll(keepingCapacity: true)
+                        if let limits = Self.loggedLimits(in: line) {
+                            Self.applyRateLimits(limits, to: &data, onlyIfMissing: true, expiredBefore: now)
+                            if data.sessionLimitUsedPct != nil && data.weeklyLimitUsedPct != nil { return true }
+                        }
+                        end = newline ?? 0
+                    }
+                    return false
+                }
+            }
+            guard let result else { return false }
+            if result { return true }
+        }
+        return false
+    }
+
+    private static let rateKey = Data(#""rate_limits""#.utf8)
+    private static let unicodeEscape = Data(#"\u"#.utf8)
+
+    private static func loggedLimits(in line: Data) -> [String: Any]? {
+        guard !line.isEmpty,
+              line.range(of: rateKey) != nil || line.range(of: unicodeEscape) != nil,
+              let root = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+              let payload = root["payload"] as? [String: Any] else { return nil }
+        return payload["rate_limits"] as? [String: Any]
     }
 
     private func applyLiveAccountStatus(to data: inout CodexUsageData) -> Bool {

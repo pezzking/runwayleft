@@ -8,7 +8,8 @@ struct ClaudeDetailView: View {
             ClaudeStatusCard(
                 claude: manager.claudeData,
                 status: manager.claudeStatus,
-                statusEnabled: manager.vendorStatusEnabled
+                statusEnabled: manager.vendorStatusEnabled,
+                checkingLimits: manager.isRefreshing
             )
 
             ServiceStatusCard(

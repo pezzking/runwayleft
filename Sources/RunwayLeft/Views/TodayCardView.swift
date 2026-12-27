@@ -69,6 +69,7 @@ struct ClaudeStatusCard: View {
     let claude: ClaudeUsageData
     let status: VendorStatus
     let statusEnabled: Bool
+    var checkingLimits = false
 
     var body: some View {
         let weekAllPct = claude.weekAllModelsPct
@@ -124,15 +125,19 @@ struct ClaudeStatusCard: View {
                         resetText: claude.weekFableReset.isEmpty ? nil : "Resets \(claude.weekFableReset)",
                         accentGradient: progressGradient(usedPct: weekFablePct)
                     )
+                } else if checkingLimits {
+                    Label("Checking Claude limits…", systemImage: "hourglass")
+                        .appFont(.body, weight: .medium)
+                        .foregroundColor(.secondary)
                 } else {
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: "person.crop.circle.badge.exclamationmark")
                             .appFont(.headline, weight: .semibold)
                             .foregroundColor(MacTheme.warning)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Local session expired")
+                            Text("Live limits unavailable")
                                 .appFont(.body, weight: .semibold)
-                            Text("Run `claude` in a terminal and sign in again to see live limits.")
+                            Text("Refresh to try again, or run `claude` in Terminal to check your sign-in.")
                                 .appFont(.caption)
                                 .foregroundColor(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -150,6 +155,7 @@ struct CodexStatusCard: View {
     let codex: CodexUsageData
     let status: VendorStatus
     let statusEnabled: Bool
+    var checkingLimits = false
 
     private var subtitle: String? {
         let parts = [codex.activeModel, codex.accountEmail].filter { !$0.isEmpty }
@@ -209,7 +215,7 @@ struct CodexStatusCard: View {
                         Text("Rate limits")
                             .appFont(.body, weight: .semibold)
                         Spacer()
-                        Text("No snapshot recorded")
+                        Text(checkingLimits ? "Checking limits…" : "No snapshot recorded")
                             .appFont(.caption, weight: .medium)
                             .foregroundColor(.secondary)
                     }
@@ -229,7 +235,7 @@ struct CodexStatusCard: View {
                         Text(
                             codex.availableResetCreditsCount != nil
                                 ? (codex.hasResetsAvailable ? "\(codex.availableResetsCount) available" : "None available")
-                                : "Unavailable"
+                                : (checkingLimits ? "Checking…" : "Unavailable")
                         )
                         .appFont(.caption, weight: .bold)
                         .monospacedDigit()

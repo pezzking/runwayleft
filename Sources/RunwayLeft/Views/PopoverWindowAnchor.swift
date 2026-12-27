@@ -23,13 +23,13 @@ struct PopoverWindowAnchor: NSViewRepresentable {
     func updateNSView(_ nsView: AnchorView, context: Context) {
         guard nsView.contentHeight != contentHeight else { return }
         nsView.contentHeight = contentHeight
-        // After SwiftUI finishes this layout pass, so the frame change does not re-enter it.
-        DispatchQueue.main.async { nsView.anchor() }
+        nsView.scheduleAnchor()
     }
 
     final class AnchorView: NSView {
         private let manager: UsageManager
         var contentHeight: CGFloat = 0
+        private var anchorPending = false
         private var observers: [NSObjectProtocol] = []
 
         init(manager: UsageManager) {
@@ -52,10 +52,21 @@ struct PopoverWindowAnchor: NSViewRepresentable {
             ]
             observers = names.map { name in
                 NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
-                    self?.anchor()
+                    self?.scheduleAnchor()
                 }
             }
-            anchor()
+            scheduleAnchor()
+        }
+
+        // Window callbacks can arrive during SwiftUI layout. Coalesce them so
+        // neither the published screen height nor setFrame re-enters that pass.
+        func scheduleAnchor() {
+            guard !anchorPending else { return }
+            anchorPending = true
+            DispatchQueue.main.async { [weak self] in
+                self?.anchorPending = false
+                self?.anchor()
+            }
         }
 
         private func stopObserving() {
@@ -63,7 +74,7 @@ struct PopoverWindowAnchor: NSViewRepresentable {
             observers = []
         }
 
-        func anchor() {
+        private func anchor() {
             guard let window, let screen = window.screen, contentHeight > 0 else { return }
             let visible = screen.visibleFrame
             // Shrinks the SwiftUI frame to this screen; the new height arrives through

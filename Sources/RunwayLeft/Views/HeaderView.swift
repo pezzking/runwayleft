@@ -34,7 +34,6 @@ struct HeaderView: View {
     @Binding var selectedTab: AppTab
 
     @Environment(\.textScale) private var scale
-    @State private var rotationAngle: Double = 0
     @State private var isRefreshHovered = false
 
     var body: some View {
@@ -49,7 +48,16 @@ struct HeaderView: View {
                             .foregroundColor(.primary)
                             .lineLimit(1)
 
-                        PulsingLiveBadge()
+                        Label(manager.refreshIntervalSeconds > 0
+                              ? "\(Int(manager.refreshIntervalSeconds / 60)) min" : "Manual",
+                              systemImage: manager.refreshIntervalSeconds > 0 ? "clock" : "hand.tap")
+                            .appFont(.micro, weight: .semibold)
+                            .monospacedDigit()
+                            .foregroundColor(.secondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(Capsule().fill(Color.primary.opacity(0.06)))
+                            .help("Local usage refresh interval")
                     }
 
                     Text(manager.liteLLMEnabled ? "Claude Code · OpenAI Codex · LiteLLM" : "Claude Code · OpenAI Codex")
@@ -75,7 +83,7 @@ struct HeaderView: View {
                 VStack(alignment: .trailing, spacing: 4) {
                     refreshButton
 
-                    RelativeTimeText(date: manager.lastRefreshed, prefix: "Updated ")
+                    refreshStatus
                         .appFont(.micro, weight: .medium)
                         .monospacedDigit()
                         .foregroundColor(.secondary)
@@ -112,9 +120,16 @@ struct HeaderView: View {
             .padding(.horizontal, 12)
             .padding(.bottom, 8)
         }
-        .onChange(of: manager.isRefreshing) { refreshing in
-            if refreshing {
-                startSpinning()
+    }
+
+    @ViewBuilder
+    private var refreshStatus: some View {
+        switch manager.refreshPhase {
+        case .readingUsage: Text("Reading usage…")
+        case .checkingLimits: Text("Checking limits…")
+        case .idle:
+            if let date = manager.lastRefreshed {
+                RelativeTimeText(date: date, prefix: "Updated ")
             }
         }
     }
@@ -151,9 +166,8 @@ struct HeaderView: View {
             manager.refreshData(force: true)
         }) {
             HStack(spacing: 5) {
-                Image(systemName: "arrow.clockwise")
+                Image(systemName: manager.isRefreshing ? "hourglass" : "arrow.clockwise")
                     .appFont(.caption, weight: .bold)
-                    .rotationEffect(Angle(degrees: rotationAngle))
 
                 Text(manager.isRefreshing ? "Updating…" : "Refresh")
                     .appFont(.caption, weight: .semibold)
@@ -178,17 +192,6 @@ struct HeaderView: View {
         .onHover { hovering in
             withAnimation(.easeInOut(duration: 0.15)) {
                 isRefreshHovered = hovering
-            }
-        }
-    }
-
-    private func startSpinning() {
-        withAnimation(.linear(duration: 0.8)) {
-            rotationAngle += 360
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-            if manager.isRefreshing {
-                startSpinning()
             }
         }
     }

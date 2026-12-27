@@ -1,4 +1,5 @@
 import Foundation
+import simd
 
 /// Incrementally tallies today's Claude Code activity from the JSONL
 /// transcripts under `~/.claude/projects`.
@@ -47,7 +48,7 @@ final class TranscriptScanner {
     }
 
     let directory: String
-    private var dayKey: String?
+    private var dayStart: Date?
     private var files: [String: FileState] = [:]
     private var day = DayAccumulator()
 
@@ -56,16 +57,16 @@ final class TranscriptScanner {
     private(set) var lastPassFilesRead = 0
     private(set) var lastPassWasFullRescan = false
 
-    private static let isoFractional: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f
-    }()
+    private let chunkSize: Int
+    private var utcCutoff: [UInt8] = []
+    private let decoder = JSONDecoder()
+    private static let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
+    private static let plain = Date.ISO8601FormatStyle()
 
-    private static let isoPlain = ISO8601DateFormatter()
-
-    init(directory: String) {
+    init(directory: String, chunkSize: Int = 1024 * 1024) {
+        precondition(chunkSize > 0)
         self.directory = directory
+        self.chunkSize = chunkSize
     }
 
     /// Returns today's totals, or nil when no message was recorded today.
@@ -77,9 +78,10 @@ final class TranscriptScanner {
         lastPassFilesRead = 0
         lastPassWasFullRescan = false
 
-        if dayKey != today {
+        if dayStart != startOfDay {
             reset()
-            dayKey = today
+            dayStart = startOfDay
+            utcCutoff = Array(Self.plain.format(startOfDay).utf8.prefix(19))
         }
 
         let candidates = collectCandidates(modifiedSince: startOfDay)
@@ -109,13 +111,25 @@ final class TranscriptScanner {
                 guard (try? handle.seek(toOffset: state.offset)) != nil else { continue }
             }
 
-            let data = handle.readDataToEndOfFile()
-            lastPassBytes += data.count
             lastPassFilesRead += 1
-
-            let consumed = consume(data, startOfDay: startOfDay)
-            state.offset += UInt64(consumed)
-            state.size = candidate.size
+            // Stop at the size we observed, even if a writer is still appending.
+            var remaining = candidate.size - state.offset
+            var partial = Data()
+            while remaining > 0 {
+                let read = autoreleasepool {
+                    guard let chunk = try? handle.read(upToCount: Int(min(UInt64(chunkSize), remaining))),
+                          !chunk.isEmpty else { return 0 }
+                    consume(chunk, partial: &partial, startOfDay: startOfDay)
+                    return chunk.count
+                }
+                guard read > 0 else { break }
+                lastPassBytes += read
+                remaining -= UInt64(read)
+            }
+            // Commit only complete records. A short read also leaves the file
+            // eligible for another pass, even if its metadata doesn't change.
+            state.size = candidate.size - remaining
+            state.offset = state.size - UInt64(partial.count)
             state.modified = candidate.modified
             files[candidate.path] = state
         }
@@ -155,61 +169,139 @@ final class TranscriptScanner {
         return result.sorted { $0.path < $1.path }
     }
 
-    /// Parses every complete line and returns the number of bytes consumed,
-    /// which ends at the last newline so a partial trailing line is retried.
-    private func consume(_ data: Data, startOfDay: Date) -> Int {
-        guard let lastNewline = data.lastIndex(of: 0x0A) else { return 0 }
-
-        var lineStart = data.startIndex
-        while lineStart <= lastNewline {
-            let lineEnd = data[lineStart...lastNewline].firstIndex(of: 0x0A) ?? lastNewline
-            if lineEnd > lineStart {
-                let line = data.subdata(in: lineStart..<lineEnd)
-                autoreleasepool {
-                    parse(line, startOfDay: startOfDay)
+    /// Scan contiguous bytes for LF. Only a record crossing a chunk boundary
+    /// needs a separate buffer. Keep the final incomplete line out of the totals.
+    private func consume(_ data: Data, partial: inout Data, startOfDay: Date) {
+        data.withUnsafeBytes { bytes in
+            guard let base = bytes.baseAddress else { return }
+            var start = 0
+            while let newline = memchr(base + start, 0x0A, bytes.count - start) {
+                let end = base.distance(to: newline)
+                if !partial.isEmpty {
+                    partial.append(data[start..<end])
+                    parse(partial, startOfDay: startOfDay)
+                    partial = Data()
+                } else if end > start, mayBeCurrent(base + start, count: end - start) {
+                    parse(data[start..<end], startOfDay: startOfDay)
                 }
+                start = end + 1
             }
-            lineStart = lineEnd + 1
+            if start < bytes.count { partial.append(data[start...]) }
         }
+    }
 
-        return lastNewline - data.startIndex + 1
+    /// A resumed transcript can contain days of old messages. Reject a line
+    /// only when ALL timestamp keys (including nested ones) are absent or old.
+    /// Claude writes UTC to milliseconds. Other spellings and escaped keys go
+    /// through the decoder, which always makes the final inclusion decision.
+    private func mayBeCurrent(_ line: UnsafeRawPointer, count: Int) -> Bool {
+        let key: StaticString = #""timestamp""#
+        let keyLength = key.utf8CodeUnitCount
+        var i = 0
+        while i + keyLength <= count {
+            let width = min(16, count - i - keyLength + 1)
+            if width == 16 && !Self.hasKeyCandidate(line + i) {
+                i += width
+                continue
+            }
+            for j in i..<(i + width) {
+                let p = line + j
+                if memcmp(p, #"\u"#, 2) == 0 { return true }
+                guard memcmp(p, key.utf8Start, keyLength) == 0 else { continue }
+                // Compare YYYY-MM-DDTHH:mm:ss with local midnight expressed
+                // in UTC. The cutoff is a whole second, so ties must be parsed.
+                let value = p + keyLength
+                guard count - j - keyLength >= 27,
+                      memcmp(value, #":""#, 2) == 0,
+                      memcmp(value + 25, #"Z""#, 2) == 0,
+                      utcCutoff.count == 19,
+                      memcmp(value + 2, utcCutoff, 19) < 0 else { return true }
+            }
+            i += width
+        }
+        return false
+    }
+
+    /// Check 16 possible starts at once. XOR gives a zero byte for each
+    /// matching character. A zero in all three positions could be "timestamp"
+    /// and a Unicode escape could encode part of a key. The caller guarantees
+    /// enough bytes for a full key at each position, including the last one.
+    private static func hasKeyCandidate(_ p: UnsafeRawPointer) -> Bool {
+        let first = p.loadUnaligned(as: SIMD16<UInt8>.self)
+        let second = (p + 1).loadUnaligned(as: SIMD16<UInt8>.self)
+        let atOffset8 = (p + 8).loadUnaligned(as: SIMD16<UInt8>.self)
+        let key = (first ^ UInt8(ascii: #"""#)) | (second ^ UInt8(ascii: "t")) | (atOffset8 ^ UInt8(ascii: "m"))
+        let escape = (first ^ UInt8(ascii: #"\"#)) | (second ^ UInt8(ascii: "u"))
+        return simd_reduce_min(key) == 0 || simd_reduce_min(escape) == 0
+    }
+
+    // Decode just the counters and identifiers. In particular, never turn tool
+    // input, output or conversation text into a tree of Foundation objects.
+    private struct Record: Decodable {
+        let type: String
+        let timestamp: String
+        let isMeta: Bool?
+        let isSidechain: Bool?
+        let sessionId: String?
+        let message: Message?
+
+        enum CodingKeys: CodingKey { case type, timestamp, isMeta, isSidechain, sessionId, message }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            type = try fields.decode(String.self, forKey: .type)
+            timestamp = try fields.decode(String.self, forKey: .timestamp)
+            isMeta = try? fields.decodeIfPresent(Bool.self, forKey: .isMeta)
+            isSidechain = try? fields.decodeIfPresent(Bool.self, forKey: .isSidechain)
+            sessionId = try? fields.decodeIfPresent(String.self, forKey: .sessionId)
+            message = type == "assistant" ? try? fields.decode(Message.self, forKey: .message) : nil
+        }
+    }
+
+    private struct Message: Decodable {
+        struct Block: Decodable { let type: String? }
+        struct Usage: Decodable {
+            let input_tokens: Int64?
+            let output_tokens: Int64?
+            let cache_creation_input_tokens: Int64?
+        }
+        let model: String?
+        let id: String?
+        let content: [Block]?
+        let usage: Usage?
+
+        enum CodingKeys: CodingKey { case model, id, content, usage }
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            model = try? fields.decode(String.self, forKey: .model)
+            id = try? fields.decode(String.self, forKey: .id)
+            content = try? fields.decode([Block].self, forKey: .content)
+            usage = try? fields.decode(Usage.self, forKey: .usage)
+        }
     }
 
     private func parse(_ line: Data, startOfDay: Date) {
-        guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
-              let type = obj["type"] as? String,
-              type == "user" || type == "assistant",
-              obj["isMeta"] as? Bool != true,
-              let timestampStr = obj["timestamp"] as? String,
-              let timestamp = Self.isoFractional.date(from: timestampStr) ?? Self.isoPlain.date(from: timestampStr),
+        guard let record = try? decoder.decode(Record.self, from: line),
+              record.type == "user" || record.type == "assistant",
+              record.isMeta != true,
+              let timestamp = (try? Self.fractional.parse(record.timestamp)) ?? (try? Self.plain.parse(record.timestamp)),
               timestamp >= startOfDay else { return }
 
         day.messageCount += 1
-
-        if obj["isSidechain"] as? Bool != true, let sessionID = obj["sessionId"] as? String {
+        if record.isSidechain != true, let sessionID = record.sessionId {
             day.sessionIDs.insert(sessionID)
         }
-
-        guard let message = obj["message"] as? [String: Any] else { return }
-
-        if type == "assistant", let content = message["content"] as? [[String: Any]] {
-            day.toolCallCount += content.filter { $0["type"] as? String == "tool_use" }.count
+        guard record.type == "assistant", let message = record.message else { return }
+        for block in message.content ?? [] where block.type == "tool_use" {
+            day.toolCallCount += 1
         }
 
-        guard type == "assistant",
-              let usage = message["usage"] as? [String: Any],
-              let model = message["model"] as? String else { return }
-
-        // Streaming/tool-use turns log the same message id multiple times with
-        // an identical cumulative usage snapshot, and resumed sessions replay
-        // earlier turns into a new file; count each id once per day.
-        let messageID = message["id"] as? String ?? UUID().uuidString
-        guard day.seenMessageIDs.insert(messageID).inserted else { return }
-
-        let input = (usage["input_tokens"] as? NSNumber)?.int64Value ?? 0
-        let output = (usage["output_tokens"] as? NSNumber)?.int64Value ?? 0
-        let cacheCreate = (usage["cache_creation_input_tokens"] as? NSNumber)?.int64Value ?? 0
-
+        guard let usage = message.usage, let model = message.model else { return }
+        if let id = message.id, !day.seenMessageIDs.insert(id).inserted { return }
+        let input = usage.input_tokens ?? 0
+        let output = usage.output_tokens ?? 0
+        let cacheCreate = usage.cache_creation_input_tokens ?? 0
         // Excludes cache_read_input_tokens, matching stats-cache.json's daily totals.
         day.tokensByModel[model, default: 0] += input + output + cacheCreate
     }

@@ -119,6 +119,49 @@ final class TranscriptScannerTests: XCTestCase {
         XCTAssertEqual(second.messageCount, 3)
     }
 
+    func testChunkBoundariesPreserveUTF8AndRetryOnlyTheUnfinishedRecord() throws {
+        let model = String(repeating: "🛫", count: 60)
+        let first = assistantLine(id: "first", model: model, toolUses: 2)
+        let next = assistantLine(id: "next", model: model)
+        let file = try write([first, next], to: "long", trailingNewline: false)
+        let scanner = TranscriptScanner(directory: directory.path, chunkSize: 17)
+        let stats = try XCTUnwrap(scanner.scan(now: now, calendar: calendar))
+        XCTAssertEqual(stats.tokensByModel, [model: 115])
+        XCTAssertEqual(stats.toolCallCount, 2)
+        try append([""], to: file)
+        XCTAssertEqual(scanner.scan(now: now, calendar: calendar)?.tokensByModel, [model: 230])
+        XCTAssertEqual(scanner.lastPassBytes, next.utf8.count + 1)
+    }
+
+    func testTimestampFilterChecksAllAlignmentsAndUsesLocalMidnight() throws {
+        var zone = Calendar(identifier: .gregorian)
+        zone.timeZone = TimeZone(secondsFromGMT: 2 * 3600)!
+        let at = try XCTUnwrap(ISO8601DateFormatter().date(from: "2025-03-19T12:00:00Z"))
+        let midnight = zone.startOfDay(for: at)
+        var lines = (0..<32).map { String(repeating: " ", count: $0) + userLine(at: midnight) }
+        lines.append(userLine(at: midnight.addingTimeInterval(-0.001)))
+        lines.append(#"{"other":{"timestamp":"2020-01-01T00:00:00.000Z"},"type":"user","timestamp":"2025-03-18T22:00:00.000Z"}"#)
+        lines.append(#"{"type":"user","timestamp" : "2025-03-19T00:00:00+02:00"}"#)
+        lines.append(#"{"type":"user","timest\u0061mp":"2025-03-18T22:00:00Z"}"#)
+        lines.append(#"{"type":"user","timestamp":"2025-03-19T00:01:00+03:00"}"#)
+        lines.append(#"{"type":"user","isMeta":true,"timestamp":"2025-03-19T00:00:00Z"}"#)
+        _ = try write(lines, to: "midnight")
+        let scanner = TranscriptScanner(directory: directory.path)
+        XCTAssertEqual(scanner.scan(now: at, calendar: zone)?.messageCount, 35)
+        zone.timeZone = TimeZone(secondsFromGMT: 0)!
+        XCTAssertNil(scanner.scan(now: at, calendar: zone), "same calendar date, different midnight")
+    }
+
+    func testLongOldPrefixDoesNotHideOutOfOrderMessages() throws {
+        let old = userLine(at: calendar.date(byAdding: .day, value: -1, to: now))
+        let lines = [assistantLine(id: "first")] + Array(repeating: old, count: 2500) + [assistantLine(id: "last")]
+        _ = try write(lines, to: "history")
+        let scanner = TranscriptScanner(directory: directory.path)
+        XCTAssertEqual(scanner.scan()?.totalTokens, 230)
+        XCTAssertEqual(scanner.scan()?.messageCount, 2)
+        XCTAssertEqual(scanner.lastPassBytes, 0)
+    }
+
     func testRepeatedMessageIDsCountOnce() throws {
         _ = try write([
             assistantLine(id: "same", input: 100, output: 0, cacheCreate: 0),

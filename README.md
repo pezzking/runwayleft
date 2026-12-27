@@ -60,7 +60,7 @@ RunwayLeft appears in the menu bar. Full install notes, upgrading, and building 
 
 ### Subscription limits
 
-- **Claude Code.** Weekly across all models, the weekly model-specific limit, and the current session where the plan has one, each with its reset time, exactly as `claude -p /usage` reports them. Plans without a session window show the two weekly limits only. A session that Claude reports as 0% with no reset time, as it does on those plans now and then, is left out too. If the local session has expired, the card says so instead of showing zeros.
+- **Claude Code.** Weekly across all models, the weekly model-specific limit, and the current session where the plan has one, each with its reset time, exactly as `claude -p /usage` reports them. Plans without a session window show the two weekly limits only. A session that Claude reports as 0% with no reset time, as it does on those plans now and then, is left out too. The card shows when live limits are unavailable.
 - **OpenAI Codex.** Both rate-limit windows, the 5-hour session and the 7-day allowance, plus your plan, the configured model, and any limit-reset credits with their expiry.
 - **Reset times** are shown under every bar, so you know whether to wait ten minutes or three days.
 
@@ -97,7 +97,9 @@ Point the app at your own LiteLLM proxy with a virtual key and it becomes a thir
 
 ### Light on the battery
 
-The first version of this app re-parsed every Claude transcript from the day once a minute and spawned the Claude CLI just as often. It now does neither.
+On launch, RunwayLeft shows local usage while it checks subscription limits. The clock in the header shows the local refresh interval. Set it to **Manual only** in Settings to refresh on demand.
+
+RunwayLeft streams Claude transcripts in small blocks and skips older entries before decoding messages. The separate Claude quota check runs in safe mode. When macOS provides `sandbox-exec`, RunwayLeft blocks that child process from rereading the transcript directory. This leaves your normal Claude sessions unchanged. RunwayLeft reads Codex logs backward only when a live limit is missing, stopping once it finds the missing windows.
 
 | Work | When it runs |
 | --- | --- |
@@ -205,7 +207,7 @@ The menu bar shows the LiteLLM budget percentage only when the key has a `max_bu
 ## Troubleshooting
 
 - **The menu bar icon is missing after installing.** On a full menu bar, new items land in the collapsed overflow zone behind the "«" chevron. Click the chevron, then Cmd-drag the RunwayLeft item to the right. This happens once.
-- **"Local session expired" on the Claude card.** Run `claude` in a terminal and sign in again; the card recovers on the next refresh.
+- **“Live limits unavailable” on the Claude card.** Try Refresh. If the problem persists, run `claude` in a terminal and check that you’re signed in.
 - **Codex shows "No snapshot recorded".** The `codex` binary was not found or the app-server did not answer, and no recent session log had a rate-limit snapshot. Run `codex` once and refresh.
 - **LiteLLM says "No spend tracking".** The proxy has no database, so `/key/info` and `/user/daily/activity` cannot answer. Configure `DATABASE_URL` for the proxy.
 - **Percentages look a few minutes old.** Live checks are throttled to five minutes to save battery. Press Refresh for an immediate check.

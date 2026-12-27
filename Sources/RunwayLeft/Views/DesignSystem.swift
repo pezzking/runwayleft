@@ -261,30 +261,6 @@ struct Pill: View {
     }
 }
 
-// MARK: - Live Indicator
-
-/// Static on purpose: a repeating animation keeps the popover's render loop
-/// busy for as long as the view exists.
-struct PulsingLiveBadge: View {
-    var body: some View {
-        HStack(spacing: 5) {
-            Circle()
-                .fill(MacTheme.success)
-                .frame(width: 6, height: 6)
-                .shadow(color: MacTheme.success.opacity(0.6), radius: 2)
-
-            Text("LIVE")
-                .appFont(.micro, weight: .bold)
-                .tracking(0.5)
-                .foregroundColor(MacTheme.success)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3.5)
-        .background(Capsule().fill(MacTheme.success.opacity(0.12)))
-        .overlay(Capsule().strokeBorder(MacTheme.success.opacity(0.3), lineWidth: 0.75))
-    }
-}
-
 // MARK: - Relative Time
 
 /// "Updated 3 min ago" that re-renders every 30 seconds instead of every

@@ -2,6 +2,20 @@ import XCTest
 @testable import RunwayLeft
 
 final class ClaudeUsageParserTests: XCTestCase {
+    func testQuotaCommandKeepsPathsOutOfTheSandboxProfileAndCanRunWithoutIt() {
+        let binary = "/example path/claude"
+        let projects = "/example path/quoted \"directory\"/projects"
+        let direct = ClaudeDataReader.quotaCommand(binary: binary, projects: projects, sandboxAvailable: false)
+        XCTAssertEqual(direct.path, binary)
+        XCTAssertEqual(direct.arguments.prefix(2), ["-p", "/usage"])
+        let isolated = ClaudeDataReader.quotaCommand(binary: binary, projects: projects, sandboxAvailable: true)
+        XCTAssertEqual(isolated.path, "/usr/bin/sandbox-exec")
+        XCTAssertEqual(isolated.arguments.prefix(3), ["-D", "TRANSCRIPTS=\(projects)", "-p"])
+        XCTAssertTrue(isolated.arguments[3].contains("deny file-read-data"))
+        XCTAssertFalse(isolated.arguments[3].contains(projects))
+        XCTAssertEqual(Array(isolated.arguments.dropFirst(4)), [binary] + direct.arguments)
+    }
+
     func testParsesSessionAndWeeklyWindows() {
         var data = ClaudeUsageData()
         ClaudeDataReader.parseUsageText("""

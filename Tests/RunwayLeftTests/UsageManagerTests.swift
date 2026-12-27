@@ -103,6 +103,53 @@ final class UsageManagerTests: XCTestCase {
         UsageManager(defaults: InMemorySettingsStore(), autoStart: false)
     }
 
+    func testLocalUsageArrivesBeforeLimitsAndOverlappingRefreshIsIgnored() {
+        final class Claude: ClaudeDataReader {
+            override func readLocalUsage() -> ClaudeUsageData {
+                var data = ClaudeUsageData()
+                data.dailyModelTokens = [.init(date: DayFormat.today, tokensByModel: ["model": 30])]
+                return data
+            }
+            override func applyLiveStatus(_ data: inout ClaudeUsageData, force: Bool) {
+                data.hasLiveStatus = force
+            }
+        }
+        final class Codex: CodexDataReader {
+            override func readLocalUsage() -> CodexUsageData {
+                var data = CodexUsageData()
+                data.dailyUsage = [.init(date: DayFormat.today, sessionCount: 1, tokensUsed: 20)]
+                return data
+            }
+            override func applyLiveStatus(_ data: inout CodexUsageData, force: Bool) {
+                data.weeklyLimitUsedPct = 12
+            }
+        }
+        let m = manager()
+        let done = expectation(description: "quota checks finished")
+        var phases: [UsageManager.RefreshPhase] = []
+        let subscription = m.$refreshPhase.dropFirst().sink { phase in
+            phases.append(phase)
+            if phase == .checkingLimits {
+                XCTAssertEqual(m.combinedDailyPoints.last?.claudeTokens, 30)
+                XCTAssertEqual(m.combinedDailyPoints.last?.codexTokens, 20)
+                XCTAssertFalse(m.claudeData.hasLiveStatus)
+                XCTAssertNil(m.lastRefreshed)
+            }
+            if phase == .idle { done.fulfill() }
+        }
+        let claude = Claude()
+        let codex = Codex()
+        m.refreshUsage(force: true, claude: claude, codex: codex)
+        m.refreshUsage(force: false, claude: claude, codex: codex)
+        wait(for: [done], timeout: 3)
+        subscription.cancel()
+        XCTAssertEqual(phases, [.readingUsage, .checkingLimits, .idle])
+        XCTAssertTrue(m.claudeData.hasLiveStatus)
+        XCTAssertEqual(m.codexData.weeklyLimitUsedPct, 12)
+        XCTAssertNotNil(m.lastRefreshed)
+        XCTAssertFalse(m.isRefreshing)
+    }
+
     func testPopoverReclampsWhenScreenShrinksAndRestoresWhenItGrows() {
         let m = manager()
         m.refreshScreenHeight(1400)
